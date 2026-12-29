@@ -1,6 +1,6 @@
 # programboard
 
-A program board that runs in the browser over one invented program: tasks, dependencies and the tasks that decide the finish date. Today it is an empty shell: one page, built and deployed through the same checks every later change will pass. It was not checked with a screen reader or in browsers other than Chromium. All names and data are invented, and it is not a program run at a company.
+A program board that runs in the browser over one invented program: tasks, dependencies and the tasks that decide the finish date. Today it shows one page: the program's 60 tasks in a table, with workstream, owner, status and three-point estimates in whole working days, after the plan has been checked for dependency cycles, tasks without an owner and tasks that do not lead to the finish. The program comes from a seeded generator in the repository and is the same on every machine. It was not checked with a screen reader or in browsers other than Chromium. All names and data are invented, and it is not a program run at a company.
 
 Live: https://wolfwdavid.github.io/programboard/
 
