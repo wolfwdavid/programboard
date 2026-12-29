@@ -76,7 +76,12 @@ describe('theme colours', () => {
 	it('uses only defined tokens, and no colour outside theme.css', () => {
 		const files = styleFiles(src.replace(/[\\/]$/, ''));
 		// The walk must reach the theme and the pages, or the checks below would pass on nothing.
-		for (const name of ['ui/theme.css', 'routes/+layout.svelte', 'routes/+page.svelte']) {
+		for (const name of [
+			'ui/theme.css',
+			'routes/+layout.svelte',
+			'routes/+page.svelte',
+			'routes/forecast/+page.svelte'
+		]) {
 			expect(files.some((file) => file.endsWith(name)), name).toBe(true);
 		}
 		for (const file of files) {

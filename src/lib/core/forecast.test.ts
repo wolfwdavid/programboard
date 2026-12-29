@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PROGRAM } from '../data/program.ts';
+import { ranked } from './counts.ts';
 import { TRIALS, draw, forecast, percentile, programForecast } from './forecast.ts';
 import { generate, lehmer } from './generator.ts';
 import { schedule } from './schedule.ts';
@@ -240,5 +241,22 @@ describe('programForecast', () => {
 	it('leaves the bundled program as generated', () => {
 		programForecast(PROGRAM.tasks);
 		expect(PROGRAM).toEqual(generate());
+	});
+});
+
+// Recorded from the first run that passed the checks above.
+describe('the forecast of the bundled program', () => {
+	it('is pinned', () => {
+		const result = programForecast(PROGRAM.tasks);
+		expect(result.p50).toBe(92);
+		expect(result.p80).toBe(96);
+		expect(result.naive).toBe(81);
+		expect(ranked(result.criticality).slice(0, 5)).toEqual([
+			{ id: 'T60', count: 2000 },
+			{ id: 'T02', count: 1763 },
+			{ id: 'T07', count: 1763 },
+			{ id: 'T17', count: 1763 },
+			{ id: 'T22', count: 1763 }
+		]);
 	});
 });
