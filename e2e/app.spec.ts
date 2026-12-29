@@ -1,7 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { commas, countText, differenceText, ranked } from '../src/lib/core/counts.ts';
 import { programForecast } from '../src/lib/core/forecast.ts';
 import { generate } from '../src/lib/core/generator.ts';
+import {
+	NAIVE_EXPECTED,
+	NAIVE_READING,
+	meaning,
+	percentileCell,
+	type Results
+} from '../src/lib/core/grading.ts';
 
 let failedResponses: string[];
 let consoleErrors: string[];
@@ -310,7 +318,7 @@ test('the forecast page is linked from every page', async ({ page }) => {
 	for (const path of ['./', './dependencies']) {
 		await page.goto(path);
 		const links = page.getByRole('navigation', { name: 'Pages' }).getByRole('link');
-		await expect(links).toHaveText(['Plan', 'Dependencies', 'Forecast']);
+		await expect(links).toHaveText(['Plan', 'Dependencies', 'Forecast', 'Calibration']);
 		await links.filter({ hasText: 'Forecast' }).click();
 		await expect(page.locator('h1')).toHaveText('Forecast');
 		expect(new URL(page.url()).pathname).toBe('/programboard/forecast');
@@ -371,4 +379,96 @@ test('the forecast is the same after a reload', async ({ page }) => {
 	expect(before[3]).toEqual(FORECAST_ROWS);
 	await page.reload();
 	expect(await read()).toEqual(before);
+});
+
+// The committed results: the pages are held to this file, and a unit test holds it to the code.
+function results(): Results {
+	return JSON.parse(readFileSync('src/lib/data/results.json', 'utf8')) as Results;
+}
+const COUNTS = 'How often the actual duration was at or under the forecast';
+
+test('the calibration page is linked from every page', async ({ page }) => {
+	for (const path of ['./', './dependencies', './forecast']) {
+		await page.goto(path);
+		const links = page.getByRole('navigation', { name: 'Pages' }).getByRole('link');
+		await expect(links).toHaveText(['Plan', 'Dependencies', 'Forecast', 'Calibration']);
+		await links.filter({ hasText: 'Calibration' }).click();
+		await expect(page.locator('h1')).toHaveText('Calibration');
+		expect(new URL(page.url()).pathname).toBe('/programboard/calibration');
+		await expect(page.getByText('All names and data on this page are invented.')).toBeVisible();
+	}
+});
+
+test('the simulation is stated', async ({ page }) => {
+	const { design, program } = results();
+	await page.goto('./calibration');
+	await expect(page).toHaveTitle('Calibration');
+	const fewer = `The forecast page uses ${commas(program.trials)} runs; fewer were used here to keep the check fast.`;
+	const stated = `${commas(design.programs)} simulated programs of ${design.workstreams * design.tasksPerWorkstream} tasks in ${design.workstreams} workstreams, built by the same rules as the bundled program on a separate seeded sequence. Each was forecast from its plan alone, by the same method as the forecast page, with ${commas(design.trials)} runs. The bundled program is not one of them.`;
+	await expect(page.getByTestId('design')).toHaveText(
+		design.trials < program.trials ? `${stated} ${fewer}` : stated
+	);
+	await expect(page.getByTestId('truth')).toHaveText(
+		`The actual durations include effects the estimates do not capture. All tasks of a workstream share one slip, from ${design.slipPercent}% shorter to ${design.slipPercent}% longer, so slips in a workstream move together. Every remaining task takes ${design.optimismPercent}% longer on average than its estimates say. And 1 remaining task in ${design.unplannedOneIn} hides unplanned work of 1 to ${design.unplannedMaxDays} working days. The forecast assumes none of this: it draws every task on its own from its three estimates.`
+	);
+});
+
+test('calibration counts equal the committed results file', async ({ page }) => {
+	const { calibration } = results();
+	await page.goto('./calibration');
+	const table = page.locator('table').filter({ has: page.locator('caption', { hasText: COUNTS }) });
+	await expect(table.locator('thead th')).toHaveText([
+		'Forecast',
+		'Programs at or under it',
+		'Expected of a correct forecast',
+		'Reading'
+	]);
+	const p50 = percentileCell(calibration.atOrUnderP50, calibration.of, 50);
+	const p80 = percentileCell(calibration.atOrUnderP80, calibration.of, 80);
+	expect(await rows(page, COUNTS)).toEqual([
+		['50th percentile', p50.count, p50.expected, p50.reading],
+		['80th percentile', p80.count, p80.expected, p80.reading],
+		[
+			'Naive date',
+			countText(calibration.atOrUnderNaive, calibration.of),
+			NAIVE_EXPECTED,
+			NAIVE_READING
+		]
+	]);
+	await expect(table.locator('tbody tr > th[scope="row"]:first-child')).toHaveCount(3);
+});
+
+test('what the counts mean and where they come from', async ({ page }) => {
+	const { calibration } = results();
+	await page.goto('./calibration');
+	await expect(page.getByTestId('meaning')).toHaveText(meaning(calibration).join(' '));
+	const reading = page.getByTestId('reading');
+	await expect(reading).toContainText('at or under');
+	await expect(reading).toContainText('whole days');
+	await expect(reading).toContainText('two standard errors');
+	await expect(page.getByTestId('source')).toHaveText(
+		'These numbers are read from a results file committed with the code. A test reruns the forecast and the whole simulation and fails when the file differs. This page does not rerun it. The method and the simulation were fixed before the first run, and nothing was changed after it.'
+	);
+});
+
+test('the forecast page equals the committed results file', async ({ page }) => {
+	const { program } = results();
+	const runs = commas(program.trials);
+	await page.goto('./forecast');
+	await expect(page.getByTestId('forecast-p50')).toHaveText(
+		`Half of the ${runs} runs finish within ${program.p50} working days from the start: ${differenceText(program.p50, program.naive)}.`
+	);
+	await expect(page.getByTestId('forecast-p80')).toHaveText(
+		`8 in 10 of the ${runs} runs finish within ${program.p80} working days from the start: ${differenceText(program.p80, program.naive)}.`
+	);
+	await expect(page.getByTestId('forecast-naive')).toHaveText(
+		`The naive date is ${program.naive} working days from the start: the longest path through the plan when every task takes exactly its likely estimate.`
+	);
+	expect(await rows(page, CAPTION)).toEqual(
+		ranked(program.criticality).map(({ id, count }) => {
+			const task = PLAN.tasks.find((candidate) => candidate.id === id);
+			const workstream = PLAN.workstreams.find((candidate) => candidate.id === task?.workstream);
+			return [id, task?.name ?? '', workstream?.name ?? '', countText(count, program.trials)];
+		})
+	);
 });

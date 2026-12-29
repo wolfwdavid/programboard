@@ -25,6 +25,13 @@ const CORE_IMPORTS = {
 	message: 'Core is framework-free.'
 };
 
+const SIMULATION_IMPORTS = {
+	group: ['**/simulation.ts'],
+	message: 'Only the calibration tests see the simulated programs and their actual durations.'
+};
+
+const SIMULATION_TESTS = ['src/lib/core/simulation.test.ts', 'src/lib/core/results.test.ts'];
+
 export default tseslint.config(
 	{
 		ignores: [
@@ -85,10 +92,28 @@ export default tseslint.config(
 		}
 	},
 	{
-		// Core is plain TypeScript: no framework and no UI code.
+		// Core is plain TypeScript: no framework and no UI code. It is given plans only.
 		files: ['src/lib/core/**/*.ts'],
+		ignores: SIMULATION_TESTS,
+		rules: {
+			'no-restricted-imports': ['error', { patterns: [CORE_IMPORTS, SIMULATION_IMPORTS] }]
+		}
+	},
+	{
+		files: SIMULATION_TESTS,
 		rules: {
 			'no-restricted-imports': ['error', { patterns: [CORE_IMPORTS] }]
+		}
+	},
+	{
+		files: [
+			'src/routes/**/*.{ts,svelte,svelte.ts}',
+			'src/lib/ui/**/*.{ts,svelte,svelte.ts}',
+			'src/lib/data/**/*.{ts,svelte,svelte.ts}',
+			'e2e/**/*.{ts,svelte,svelte.ts}'
+		],
+		rules: {
+			'no-restricted-imports': ['error', { patterns: [SIMULATION_IMPORTS] }]
 		}
 	}
 );
