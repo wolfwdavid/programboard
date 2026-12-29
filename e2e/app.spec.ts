@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 let failedResponses: string[];
 let consoleErrors: string[];
@@ -56,7 +56,8 @@ test('every task is listed with workstream, owner, status and estimates', async 
 	await page.goto('./');
 	const table = page.locator('table').filter({ has: page.locator('caption', { hasText: 'Tasks' }) });
 	await expect(table.locator('caption')).toHaveText(/^Tasks/);
-	await expect(table.locator('thead th')).toHaveText([
+	await expect(table.locator('thead th')).toHaveCount(12);
+	expect((await table.locator('thead th').allTextContents()).slice(0, 8).map((text) => text.trim())).toEqual([
 		'Task',
 		'Name',
 		'Workstream',
@@ -75,10 +76,10 @@ test('every task is listed with workstream, owner, status and estimates', async 
 		expect(body.filter((row) => row[2] === name)).toHaveLength(12);
 	}
 	for (const row of body) {
-		expect(row).toHaveLength(8);
+		expect(row).toHaveLength(12);
 		expect(row[3]).toMatch(/^[A-Z][a-z]+ [A-Z]\.$/);
 		expect(['done', 'in progress', 'not started']).toContain(row[4]);
-		for (const estimate of row.slice(5)) expect(estimate).toMatch(/^\d+$/);
+		for (const estimate of row.slice(5, 8)) expect(estimate).toMatch(/^\d+$/);
 		expect(Number(row[5])).toBeLessThanOrEqual(Number(row[6]));
 		expect(Number(row[6])).toBeLessThan(Number(row[7]));
 		for (const cell of row) expect(cell).not.toMatch(/NaN|undefined|null/);
@@ -101,4 +102,193 @@ test('the plan is shown to pass validation', async ({ page }) => {
 			'This plan passed validation: no dependency cycle, no task without an owner, and every task leads to the finish task T60.'
 		)
 	).toBeVisible();
+});
+
+async function ready(page: Page) {
+	await page.goto('./');
+	await page.locator('form[data-ready]').waitFor();
+}
+
+// Presses Tab until the target has focus.
+async function tabTo(page: Page, target: Locator) {
+	for (let presses = 0; presses < 60; presses++) {
+		await page.keyboard.press('Tab');
+		if (await target.evaluate((element) => element === document.activeElement)) return;
+	}
+	throw new Error('Tab did not reach the target in 60 presses.');
+}
+
+const focusOutlineStyle = (page: Page) =>
+	page.evaluate(() => getComputedStyle(document.activeElement ?? document.body).outlineStyle);
+
+const criticalIds = (body: string[][], column: number) =>
+	body.filter((row) => row[column] === 'Yes').map((row) => row[0]);
+
+test('every task has earliest start, earliest finish and slack', async ({ page }) => {
+	await page.goto('./');
+	const table = page.locator('table').filter({ has: page.locator('caption', { hasText: 'Tasks' }) });
+	expect(
+		(await table.locator('thead th').allTextContents()).slice(8).map((text) => text.trim())
+	).toEqual(['Earliest start', 'Earliest finish', 'Slack', 'Critical path']);
+	const body = await rows(page, 'Tasks');
+	expect(body).toHaveLength(60);
+	for (const row of body) {
+		expect(Number(row[9]) - Number(row[8])).toBe(Number(row[6]));
+		expect(row[10]).toMatch(/^\d+$/);
+		expect(row[11]).toBe(row[10] === '0' ? 'Yes' : 'No');
+	}
+	expect(criticalIds(body, 11).length).toBeGreaterThan(0);
+	const sentence = page.getByText(
+		/Using the likely estimates, the plan takes \d+ working days from the start\./
+	);
+	await expect(sentence).toBeVisible();
+	const days = Number(/takes (\d+) working days/.exec((await sentence.textContent()) ?? '')?.[1]);
+	const finishes = body.map((row) => Number(row[9]));
+	expect(finishes.reduce((largest, value) => (value > largest ? value : largest), 0)).toBe(days);
+});
+
+test('the critical path is named in words', async ({ page }) => {
+	await page.goto('./');
+	const text = (await page.locator('#critical-path').textContent()) ?? '';
+	expect(text).toContain('have no slack and form the critical path:');
+	expect(text.split(':')[1].match(/T\d+/g)).toEqual(criticalIds(await rows(page, 'Tasks'), 11));
+});
+
+test('the table sorts from the keyboard', async ({ page }) => {
+	await ready(page);
+	const table = page.locator('table').filter({ has: page.locator('caption', { hasText: 'Tasks' }) });
+	const header = table.locator('thead th').filter({ hasText: /^\s*Slack\s*$/ });
+	const status = page.getByRole('status');
+	const slacks = async () => (await rows(page, 'Tasks')).map((row) => Number(row[10]));
+
+	await tabTo(page, table.getByRole('button', { name: 'Slack', exact: true }));
+	expect(await focusOutlineStyle(page)).not.toBe('none');
+
+	await page.keyboard.press('Enter');
+	await expect(header).toHaveAttribute('aria-sort', 'ascending');
+	await expect(status).toHaveText('Showing 60 of 60 tasks, sorted by Slack, ascending.');
+	const ascending = await slacks();
+	expect(ascending).toHaveLength(60);
+	expect(ascending).toEqual([...ascending].sort((a, b) => a - b));
+
+	await page.keyboard.press('Enter');
+	await expect(header).toHaveAttribute('aria-sort', 'descending');
+	await expect(status).toHaveText(/descending\.$/);
+	const descending = await slacks();
+	expect(descending).toHaveLength(60);
+	expect(descending).toEqual([...descending].sort((a, b) => b - a));
+	await expect(status).toHaveCount(1);
+	await expect(table.locator('thead th[aria-sort]')).toHaveCount(1);
+});
+
+test('the table filters from the keyboard', async ({ page }) => {
+	await ready(page);
+	const status = page.getByRole('status');
+
+	await tabTo(page, page.getByLabel('Workstream', { exact: true }));
+	await page.keyboard.press('ArrowDown');
+	await expect(status).toHaveText('Showing 12 of 60 tasks, sorted by Task, ascending.');
+	const filtered = await rows(page, 'Tasks');
+	expect(filtered).toHaveLength(12);
+	for (const row of filtered) expect(row[2]).toBe('Sync service');
+
+	await tabTo(page, page.getByLabel('Only tasks on the critical path'));
+	await page.keyboard.press('Space');
+	await expect(status).not.toHaveText(/^$|^Showing 12 of 60 tasks, sorted by Task/);
+	const remaining = await rows(page, 'Tasks');
+	for (const row of remaining) {
+		expect(row[2]).toBe('Sync service');
+		expect(row[11]).toBe('Yes');
+	}
+	await expect(status).toHaveText(new RegExp(`^Showing ${remaining.length} of 60 tasks`));
+});
+
+async function openDependencies(page: Page) {
+	await ready(page);
+	await page
+		.getByRole('navigation', { name: 'Pages' })
+		.getByRole('link', { name: 'Dependencies', exact: true })
+		.click();
+	await expect(page.locator('h1')).toHaveText('Dependencies');
+}
+
+test('the dependencies page shows the diagram and the same links as text', async ({ page }) => {
+	await openDependencies(page);
+	expect(new URL(page.url()).pathname).toBe('/programboard/dependencies');
+	await expect(page.getByText('All names and data on this page are invented.')).toBeVisible();
+
+	const diagram = page.locator('svg[role="img"]');
+	await expect(diagram.locator('g[data-task]')).toHaveCount(60);
+	const table = page
+		.locator('table')
+		.filter({ has: page.locator('caption', { hasText: 'Dependencies as text' }) });
+	await expect(table.locator('thead th')).toHaveText([
+		'Task',
+		'Name',
+		'Depends on',
+		'Needed by',
+		'Critical path'
+	]);
+	const body = await rows(page, 'Dependencies as text');
+	expect(body).toHaveLength(60);
+	expect(body[0][0]).toBe('T01');
+	expect(body[0][2]).toBe('None');
+	expect(body[59][0]).toBe('T60');
+	expect(body[59][3]).toBe('None');
+
+	const list = (cell: string) => (cell === 'None' ? [] : cell.split(', '));
+	const neededBy = new Map(body.map((row) => [row[0], list(row[3])]));
+	let links = 0;
+	for (const row of body) {
+		for (const dep of list(row[2])) {
+			links++;
+			expect(neededBy.get(dep), `${dep} is needed by ${row[0]}`).toContain(row[0]);
+		}
+	}
+	expect([...neededBy.values()].reduce((sum, ids) => sum + ids.length, 0)).toBe(links);
+	await expect(diagram.locator('line[data-link]')).toHaveCount(links);
+	expect(
+		await diagram
+			.locator('g[data-critical]')
+			.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-task')))
+	).toEqual(criticalIds(body, 4));
+
+	await page.goto('./dependencies');
+	await expect(page.locator('h1')).toHaveText('Dependencies');
+	expect(await rows(page, 'Dependencies as text')).toEqual(body);
+});
+
+test('the critical path is marked by more than colour', async ({ page }) => {
+	await page.goto('./dependencies');
+	const style = (selector: string, property: string) =>
+		page
+			.locator(selector)
+			.first()
+			.evaluate((element, name) => getComputedStyle(element).getPropertyValue(name), property);
+
+	const thick = parseFloat(await style('g[data-critical] rect', 'stroke-width'));
+	const thin = parseFloat(await style('g[data-task]:not([data-critical]) rect', 'stroke-width'));
+	expect(thick).toBeGreaterThan(thin);
+	expect(await style('line[data-link]:not([data-critical])', 'stroke-dasharray')).not.toBe('none');
+	expect(await style('line[data-critical]', 'stroke-dasharray')).toBe('none');
+	await expect(page.getByText('thick solid line')).toBeVisible();
+});
+
+test('the diagram scrolls inside its own region and can be reached from the keyboard', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 320, height: 640 });
+	await openDependencies(page);
+	const widths = await page.evaluate(() => [
+		document.documentElement.scrollWidth,
+		document.documentElement.clientWidth
+	]);
+	expect(widths[0]).toBeLessThanOrEqual(widths[1]);
+
+	const region = page.getByRole('region', { name: 'Dependency diagram' });
+	expect(
+		await region.evaluate((element) => element.scrollWidth > element.clientWidth)
+	).toBe(true);
+	await tabTo(page, region);
+	expect(await focusOutlineStyle(page)).not.toBe('none');
 });
