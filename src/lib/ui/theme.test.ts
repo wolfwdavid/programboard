@@ -80,7 +80,8 @@ describe('theme colours', () => {
 			'ui/theme.css',
 			'routes/+layout.svelte',
 			'routes/+page.svelte',
-			'routes/forecast/+page.svelte'
+			'routes/forecast/+page.svelte',
+			'routes/calibration/+page.svelte'
 		]) {
 			expect(files.some((file) => file.endsWith(name)), name).toBe(true);
 		}

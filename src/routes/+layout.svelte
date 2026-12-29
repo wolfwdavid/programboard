@@ -18,6 +18,7 @@
 	<a href={resolve('/')}>Plan</a>
 	<a href={resolve('/dependencies')}>Dependencies</a>
 	<a href={resolve('/forecast')}>Forecast</a>
+	<a href={resolve('/calibration')}>Calibration</a>
 </nav>
 
 <main id="main" tabindex="-1">
