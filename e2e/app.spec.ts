@@ -1,4 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { commas, countText, differenceText, ranked } from '../src/lib/core/counts.ts';
+import { programForecast } from '../src/lib/core/forecast.ts';
+import { generate } from '../src/lib/core/generator.ts';
 
 let failedResponses: string[];
 let consoleErrors: string[];
@@ -291,4 +294,81 @@ test('the diagram scrolls inside its own region and can be reached from the keyb
 	).toBe(true);
 	await tabTo(page, region);
 	expect(await focusOutlineStyle(page)).not.toBe('none');
+});
+
+const PLAN = generate();
+const FORECAST = programForecast(PLAN.tasks);
+const RUNS = commas(FORECAST.trials);
+const FORECAST_ROWS = ranked(FORECAST.criticality).map(({ id, count }) => {
+	const task = PLAN.tasks.find((candidate) => candidate.id === id);
+	const workstream = PLAN.workstreams.find((candidate) => candidate.id === task?.workstream);
+	return [id, task?.name ?? '', workstream?.name ?? '', countText(count, FORECAST.trials)];
+});
+const CAPTION = 'Tasks most often on the critical path';
+
+test('the forecast page is linked from every page', async ({ page }) => {
+	for (const path of ['./', './dependencies']) {
+		await page.goto(path);
+		const links = page.getByRole('navigation', { name: 'Pages' }).getByRole('link');
+		await expect(links).toHaveText(['Plan', 'Dependencies', 'Forecast']);
+		await links.filter({ hasText: 'Forecast' }).click();
+		await expect(page.locator('h1')).toHaveText('Forecast');
+		expect(new URL(page.url()).pathname).toBe('/programboard/forecast');
+		await expect(page.getByText('All names and data on this page are invented.')).toBeVisible();
+	}
+});
+
+test('the forecast gives both percentiles beside the naive date', async ({ page }) => {
+	await page.goto('./forecast');
+	await expect(page).toHaveTitle('Forecast');
+	await expect(page.getByTestId('forecast-p50')).toHaveText(
+		`Half of the ${RUNS} runs finish within ${FORECAST.p50} working days from the start: ${differenceText(FORECAST.p50, FORECAST.naive)}.`
+	);
+	await expect(page.getByTestId('forecast-p80')).toHaveText(
+		`8 in 10 of the ${RUNS} runs finish within ${FORECAST.p80} working days from the start: ${differenceText(FORECAST.p80, FORECAST.naive)}.`
+	);
+	await expect(page.getByTestId('forecast-naive')).toHaveText(
+		`The naive date is ${FORECAST.naive} working days from the start: the longest path through the plan when every task takes exactly its likely estimate.`
+	);
+});
+
+test('the forecast says how it is made', async ({ page }) => {
+	await page.goto('./forecast');
+	await expect(page.getByTestId('forecast-method')).toHaveText(
+		'Each run draws a duration in whole working days for every task that is not done, between its optimistic and its pessimistic estimate and most often its likely one, then takes the longest path through the plan. A task that is done counts at its likely estimate, because the plan records no other duration for it. A task in progress is drawn in full. Tasks are drawn independently of each other. The runs come from a seeded sequence, so these numbers are the same on every machine.'
+	);
+});
+
+test('the tasks most often on the critical path are counted over the runs', async ({ page }) => {
+	await page.goto('./forecast');
+	const table = page.locator('table').filter({ has: page.locator('caption', { hasText: CAPTION }) });
+	await expect(table.locator('thead th')).toHaveText([
+		'Task',
+		'Name',
+		'Workstream',
+		'Runs on the critical path'
+	]);
+	expect(FORECAST_ROWS.length).toBeGreaterThan(0);
+	expect(await rows(page, CAPTION)).toEqual(FORECAST_ROWS);
+	await expect(table.locator('tbody tr > th[scope="row"]:first-child')).toHaveCount(
+		FORECAST_ROWS.length
+	);
+	const never = PLAN.tasks.length - FORECAST_ROWS.length;
+	await expect(page.getByTestId('forecast-never')).toHaveText(
+		`${never} of ${PLAN.tasks.length} tasks were on the critical path in no run.`
+	);
+});
+
+test('the forecast is the same after a reload', async ({ page }) => {
+	await page.goto('./forecast');
+	const read = async () => [
+		await page.getByTestId('forecast-p50').textContent(),
+		await page.getByTestId('forecast-p80').textContent(),
+		await page.getByTestId('forecast-naive').textContent(),
+		await rows(page, CAPTION)
+	];
+	const before = await read();
+	expect(before[3]).toEqual(FORECAST_ROWS);
+	await page.reload();
+	expect(await read()).toEqual(before);
 });
